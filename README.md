@@ -7,20 +7,7 @@ reflected immediately in the underlying JSON structure and can be saved back to 
 
 ## Screenshot
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│ Key              │ Value                    │ Type              │
-├─────────────────────────────────────────────────────────────────┤
-│ ▶ user           │ {  2 keys  }             │ object            │
-│   name           │ Alice                    │ string            │
-│   age            │                       30 │ number            │
-│ ▶ tags           │ [  3 items  ]            │ array             │
-│   0              │ admin                    │ string            │
-│   1              │ editor                   │ string            │
-│ active           │ true                     │ boolean           │
-│ note             │ null                     │ null              │
-└─────────────────────────────────────────────────────────────────┘
-```
+![pyJsonEditor main view](docs/pyJsonEditor_mainview.png)
 
 ## Features
 
