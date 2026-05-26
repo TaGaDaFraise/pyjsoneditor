@@ -1,5 +1,6 @@
 import json
 import os
+import hashlib
 from PySide6.QtWidgets import (
     QMainWindow, QTreeView, QToolBar, QFileDialog, QMessageBox,
     QMenu, QHeaderView, QAbstractItemView, QWidget, QVBoxLayout,
@@ -640,6 +641,7 @@ class JsonEditorWindow(QMainWindow):
     def _new_file(self):
         if not self._check_unsaved():
             return
+        self._save_view_state()
         self._current_file = ""
         self._model.load({})
 
@@ -656,9 +658,11 @@ class JsonEditorWindow(QMainWindow):
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
+            self._save_view_state()
             self._current_file = path
             self._model.load(data)
             self._push_recent(path)
+            self._restore_view_state(path)
             self._status.showMessage(f"Opened {path}", 3000)
         except (json.JSONDecodeError, OSError) as exc:
             QMessageBox.critical(self, "Error", f"Could not open file:\n{exc}")
@@ -744,6 +748,122 @@ class JsonEditorWindow(QMainWindow):
     def _toggle_spreadsheet(self, checked: bool):
         self._ss_panel.setVisible(checked)
 
+    # ── Per-file view state ───────────────────────────────────────────────────
+
+    def _path_key(self, path: str) -> str:
+        """Stable, filesystem-safe settings key derived from the file path."""
+        normalized = os.path.normcase(os.path.normpath(path))
+        return hashlib.md5(normalized.encode()).hexdigest()
+
+    def _save_view_state(self):
+        if not self._current_file:
+            return
+        s = self._settings()
+        s.beginGroup(f"view/{self._path_key(self._current_file)}")
+        s.setValue("splitter",    self._splitter.sizes())
+        s.setValue("col0_width",  self._tree.columnWidth(0))
+        s.setValue("col2_width",  self._tree.columnWidth(2))
+        s.setValue("ss_visible",  self._ss_act.isChecked())
+        s.setValue("selected",    json.dumps(self._get_selected_path()))
+        s.setValue("expanded",    json.dumps(self._get_expanded_paths()))
+        # Spreadsheet column widths — keyed by header name so they survive reordering
+        hh = self._ss_panel._table.horizontalHeader()
+        ss_widths = {
+            self._ss_panel._ss_model.headerData(c, Qt.Horizontal): hh.sectionSize(c)
+            for c in range(hh.count())
+        }
+        s.setValue("ss_col_widths", json.dumps(ss_widths))
+        s.endGroup()
+
+    def _restore_view_state(self, path: str):
+        s = self._settings()
+        s.beginGroup(f"view/{self._path_key(path)}")
+        splitter      = s.value("splitter")
+        col0          = s.value("col0_width")
+        col2          = s.value("col2_width")
+        ss_vis        = s.value("ss_visible")
+        selected      = s.value("selected")
+        expanded      = s.value("expanded")
+        ss_col_widths = s.value("ss_col_widths")
+        s.endGroup()
+
+        if all(v is None for v in (splitter, col0, col2, ss_vis, selected, expanded, ss_col_widths)):
+            return  # first time opening this file — keep defaults
+
+        self._tree.setUpdatesEnabled(False)
+        try:
+            if splitter:
+                self._splitter.setSizes([int(x) for x in splitter])
+            if col0 is not None:
+                self._tree.setColumnWidth(0, int(col0))
+            if col2 is not None:
+                self._tree.setColumnWidth(2, int(col2))
+            if ss_vis is not None:
+                visible = str(ss_vis).lower() not in ("false", "0", "")
+                self._ss_act.setChecked(visible)
+                self._ss_panel.setVisible(visible)
+            if expanded:
+                exp_paths = json.loads(expanded)
+                self._tree.collapseAll()
+                for p in exp_paths:
+                    idx = self._find_index_by_path(p)
+                    if idx.isValid():
+                        self._tree.expand(idx)
+            if selected:
+                idx = self._find_index_by_path(json.loads(selected))
+                if idx.isValid():
+                    self._tree.setCurrentIndex(idx)
+                    self._tree.scrollTo(idx)
+        finally:
+            self._tree.setUpdatesEnabled(True)
+
+        # Spreadsheet header reset fires during setCurrentIndex → apply widths after
+        if ss_col_widths:
+            widths: dict[str, int] = json.loads(ss_col_widths)
+            hh = self._ss_panel._table.horizontalHeader()
+            ss_model = self._ss_panel._ss_model
+            for col in range(hh.count()):
+                name = ss_model.headerData(col, Qt.Horizontal)
+                if name in widths:
+                    hh.resizeSection(col, widths[name])
+
+    def _get_selected_path(self) -> list[str]:
+        idx = self._tree.currentIndex()
+        if not idx.isValid():
+            return []
+        parts: list[str] = []
+        i = idx.sibling(idx.row(), 0)
+        while i.isValid():
+            parts.insert(0, str(i.internalPointer().key))
+            i = self._model.parent(i)
+        return parts
+
+    def _get_expanded_paths(self) -> list[list[str]]:
+        paths: list[list[str]] = []
+        def _collect(parent: QModelIndex, path: list[str]):
+            for row in range(self._model.rowCount(parent)):
+                child = self._model.index(row, 0, parent)
+                if self._tree.isExpanded(child):
+                    node_path = path + [str(child.internalPointer().key)]
+                    paths.append(node_path)
+                    _collect(child, node_path)
+        _collect(QModelIndex(), [])
+        return paths
+
+    def _find_index_by_path(self, path: list[str]) -> QModelIndex:
+        idx = QModelIndex()
+        for key in path:
+            found = QModelIndex()
+            for row in range(self._model.rowCount(idx)):
+                child = self._model.index(row, 0, idx)
+                if str(child.internalPointer().key) == key:
+                    found = child
+                    break
+            if not found.isValid():
+                return QModelIndex()
+            idx = found
+        return idx
+
     # ── Edit operations ──────────────────────────────────────────────────────
 
     def _selected(self) -> QModelIndex:
@@ -817,6 +937,7 @@ class JsonEditorWindow(QMainWindow):
 
     def closeEvent(self, event):
         if self._check_unsaved():
+            self._save_view_state()
             event.accept()
         else:
             event.ignore()
