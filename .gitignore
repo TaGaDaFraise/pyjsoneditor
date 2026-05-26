@@ -29,6 +29,7 @@ ENV/
 *.spec.bak
 dist/
 build/
+release_v_*/
 
 # Testing
 .pytest_cache/
